@@ -131,6 +131,20 @@ rect[data-hit]{outline:none}rect[data-hit]:focus-visible{outline:none;stroke:var
 .brand{display:flex;align-items:center;gap:12px;min-width:0;flex:1 1 auto}
 .brand>div:last-child{min-width:0;flex:1 1 auto;overflow:hidden}
 #fundTitle{font-size:17px;white-space:nowrap;overflow:hidden;max-width:100%}
+
+/* [L29] نمودارهای سربرگ داشبورد — دسکتاپ */
+@media (min-width: 900px){
+  .dch-stage{padding:2px 4px 6px}
+  .dch-sum{max-width:900px}
+  .dch-pane .dch-scroll{display:flex;justify-content:center;overflow-x:auto}
+  .dch-pane .dch-scroll > svg{max-width:100%;height:auto}
+  .dch-det{max-width:900px;margin-inline:auto}
+  .dch-legend,.dch-hint{max-width:900px;margin-inline:auto}
+}
+@media (min-width: 1100px){
+  .dch-stage .dch-sum > div{padding:9px 12px}
+  .dch-sum b{font-size:13.5px}
+}
 </style>
 <style id="ledger-search-expanded-only">
 /* ذره‌بین جستجو فقط هنگام باز بودن کارت تاریخچه تراکنش نمایش داده شود. */
@@ -8643,9 +8657,6 @@ function bindSettings(){
         } catch (migErr) {
           throw new Error('مهاجرت ساختار فایل پشتیبان ناموفق بود: ' + (migErr.message || migErr.code || migErr));
         }
-        const plan = buildMergePlan(previous, candidate);
-        const mode = await askRestoreMode(plan);
-        if (!mode) return;
         const __idbFirstRunEmpty = !lastWrittenJSON && !window.__loadFailed &&
           ['members','transactions','loans','draws','loanPeriods','groups','exitRequests','sponsorPeriods','multiplierLocks']
             .every(k => Array.isArray(previous[k]) && previous[k].length === 0);
@@ -8666,8 +8677,8 @@ function bindSettings(){
           render();
           return;
         }
-        if (mode === 'merge') { await applyMerge(plan, previous); return; }
-        if (!(await askConfirm('داده‌های فعلی جایگزین شوند؟ قبل از جایگزینی، نسخه فعلی به‌صورت پشتیبان ذخیره می‌شود.'))) return;
+        /* AG.107: ادغام حذف شد — فقط جایگزینی کامل. */
+        if (!(await askConfirm('همهٔ داده‌های فعلی با محتوای این فایل جایگزین شوند؟\n\nنسخهٔ فعلی پیش از جایگزینی به‌عنوان پشتیبان داخلی نگه داشته می‌شود.'))) return;
         const __agImportBefore = JSON.stringify(previous);
         candidate.rev = Math.max(Number(previous.rev)||0, Date.now());
         S = candidate; mxMigrateData(); window.__loadFailed = false; lastWrittenJSON = null;
@@ -8750,181 +8761,8 @@ function backupSummaryText(){
 }
 /* ==============================================================
    [RESTORE] بازیابی پشتیبان
-   «جایگزینی» کل داده را عوض می‌کند. «ادغام» فقط دادهٔ جدید را اضافه می‌کند و هیچ رکورد فعلی را حذف یا بازنویسی نمی‌کند؛
-   تکراری‌ها با شناسه و (در نبود شناسه یکسان) با مشخصات محتوایی تشخیص داده می‌شوند.
+   فقط «جایگزینی کامل» پشتیبانی می‌شود. قابلیت ادغام از بازیابی حذف شده است.
    ============================================================== */
-function buildMergePlan(A, B){
-  const clone = x => JSON.parse(JSON.stringify(x));
-  const M = clone(A);
-  const st = { sponsor:0, members:0, groups:0, periods:0, loans:0, transactions:0, exits:0, draws:0, duplicates:0, conflicts:0, renumbered:0 };
-  const norm = v => String(v == null ? '' : v).replace(/[\s\u200c]+/g, ' ').trim();
-  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const seen = (a, b) => { if (same(a, b)) st.duplicates++; else st.conflicts++; };
-  const pristine = A.members.length === 0 && A.transactions.length === 0;
-  if (pristine) M.settings = clone(B.settings);
-  else if (B.settings.fundStartISO && B.settings.fundStartISO < M.settings.fundStartISO) M.settings.fundStartISO = B.settings.fundStartISO;
-
-  const gMap = new Map(), gIds = new Set(M.groups.map(g => g.id));
-  for (const g of B.groups) {
-    const ex = M.groups.find(x => x.id === g.id);
-    if (ex) { gMap.set(g.id, ex.id); seen(ex, g); continue; }
-    const byName = M.groups.find(x => norm(x.name) && norm(x.name) === norm(g.name));
-    if (byName) { gMap.set(g.id, byName.id); st.duplicates++; continue; }
-    const ng = clone(g); M.groups.push(ng); gIds.add(ng.id); gMap.set(g.id, ng.id); st.groups++;
-  }
-
-  const mMap = new Map(), accts = new Set(M.members.map(m => String(m.accountNumber)));
-  const byNid = new Map(); M.members.forEach(m => { const n = norm(m.nationalId); if (n) byNid.set(n, m); });
-  for (const m of B.members) {
-    const ex = M.members.find(x => x.id === m.id);
-    if (ex) { mMap.set(m.id, ex.id); seen(ex, m); continue; }
-    const nid = norm(m.nationalId), byN = nid ? byNid.get(nid) : null;
-    if (byN) { mMap.set(m.id, byN.id); st.duplicates++; continue; }
-    const nm = clone(m);
-    nm.groupId = nm.groupId ? (gMap.get(nm.groupId) || null) : null;
-    if (!nm.accountNumber || accts.has(String(nm.accountNumber))) { nm.accountNumber = String(M.settings.nextAccountNumber++); st.renumbered++; }
-    accts.add(String(nm.accountNumber));
-    M.members.push(nm); mMap.set(m.id, nm.id); st.members++;
-  }
-  const maxAcct = Math.max(0, ...M.members.map(m => parseInt(m.accountNumber) || 0));
-  M.settings.nextAccountNumber = Math.max(Number(M.settings.nextAccountNumber) || 1001, maxAcct + 1);
-
-  const pMap = new Map();
-  for (const p of B.loanPeriods) {
-    const ex = M.loanPeriods.find(x => x.id === p.id);
-    if (ex) { pMap.set(p.id, ex.id); seen(ex, p); continue; }
-    const dup = M.loanPeriods.find(x => x.title === p.title && Number(x.amount) === Number(p.amount) && (x.drawDate || x.createdDate) === (p.drawDate || p.createdDate));
-    if (dup) { pMap.set(p.id, dup.id); st.duplicates++; continue; }
-    const np = clone(p);
-    np.drawGroups = (np.drawGroups || []).map(g => Object.assign({}, g, { memberIds: (g.memberIds || []).map(id => mMap.get(id)).filter(Boolean) })).filter(g => g.memberIds.length);
-    M.loanPeriods.push(np); pMap.set(p.id, np.id); st.periods++;
-  }
-
-  const addedLoanIds = new Set();
-  const lMap = new Map(), lsig = l => [l.memberId, l.type, Number(l.amount), l.requestDate || '', l.startDate || '', Number(l.installmentsCount) || 0].join('|');
-  const lSigs = new Map(M.loans.map(l => [lsig(l), l]));
-  for (const l of B.loans) {
-    const ex = M.loans.find(x => x.id === l.id);
-    if (ex) { lMap.set(l.id, ex.id); seen(ex, l); continue; }
-    const mid = mMap.get(l.memberId); if (!mid) continue;
-    const nl = Object.assign(clone(l), { memberId: mid });
-    if (nl.periodId) nl.periodId = pMap.get(nl.periodId) || nl.periodId;
-    const dup = lSigs.get(lsig(nl));
-    if (dup) { lMap.set(l.id, dup.id); st.duplicates++; continue; }
-    if (nl.multiplier) mxRemapLoanMultiplier(nl, mMap);
-    M.loans.push(nl); lSigs.set(lsig(nl), nl); lMap.set(l.id, nl.id); addedLoanIds.add(nl.id); st.loans++;
-  }
-  M.multiplierLocks = M.multiplierLocks || [];
-  for (const k of (B.multiplierLocks || [])) {
-    if (!k || !k.active) continue;
-    const nlId = lMap.get(k.loanId); if (!nlId || !addedLoanIds.has(nlId)) continue;
-    const mm = mMap.get(k.memberId), aa = mMap.get(k.applicantId); if (!mm || !aa) continue;
-    if (M.multiplierLocks.some(x => x.id === k.id)) continue;
-    M.multiplierLocks.push(Object.assign(clone(k), { loanId: nlId, memberId: mm, applicantId: aa }));
-  }
-
-  const tIds = new Set(M.transactions.map(t => t.id));
-  const tsig = t => [t.memberId, t.kind, Number(t.amount), t.date || '', t.period || '', t.loanId || '', t.installmentNo || '', norm(t.note)].join('|');
-  const cntA = new Map(); M.transactions.forEach(t => { const k = tsig(t); cntA.set(k, (cntA.get(k) || 0) + 1); });
-  const bTx = B.transactions.map(t => { const c = clone(t); c.memberId = mMap.get(t.memberId) || t.memberId; if (t.loanId) c.loanId = lMap.get(t.loanId) || t.loanId; return c; });
-  const need = new Map(); { const cntB = new Map(); bTx.forEach(t => { const k = tsig(t); cntB.set(k, (cntB.get(k) || 0) + 1); }); for (const [k, v] of cntB) need.set(k, Math.max(0, v - (cntA.get(k) || 0))); }
-  for (const t of bTx) {
-    if (tIds.has(t.id)) { st.duplicates++; continue; }
-    const k = tsig(t), n = need.get(k) || 0;
-    if (n <= 0) { st.duplicates++; continue; }
-    need.set(k, n - 1); M.transactions.push(t); tIds.add(t.id); st.transactions++;
-  }
-
-  M.sponsorPeriods = M.sponsorPeriods || [];
-  const spSig = q => [q.title, q.drawDate || '', q.source, Number(q.amount)].join('|');
-  const spSigs = new Set(M.sponsorPeriods.map(spSig));
-  for (const q of (B.sponsorPeriods || [])) {
-    const ex = M.sponsorPeriods.find(x => x.id === q.id);
-    if (ex) { seen(ex, q); continue; }
-    const np = clone(q), mp = id => mMap.get(id) || id;
-    np.applicants = (np.applicants || []).map(a => Object.assign({}, a, { memberId: mp(a.memberId) })).filter(a => mIdsHas(M, a.memberId));
-    if (np.screening) { const sc = {}; Object.keys(np.screening).forEach(k => { sc[mp(k)] = np.screening[k]; }); np.screening = sc; }
-    np.winners = (np.winners || []).map(w => Object.assign({}, w, { memberId: mp(w.memberId) }));
-    if (np.draw) { np.draw.winners = (np.draw.winners || []).map(mp); np.draw.notChosen = (np.draw.notChosen || []).map(mp); np.draw.rejected = (np.draw.rejected || []).map(r => Object.assign({}, r, { memberId: mp(r.memberId) })); }
-    if (spSigs.has(spSig(np))) { st.duplicates++; continue; }
-    M.sponsorPeriods.push(np); spSigs.add(spSig(np)); st.sponsor++;
-  }
-  const eSig = r => JSON.stringify(Object.assign({}, r, { id: 0, ts: 0 }));
-  const eSigs = new Set(M.exitRequests.map(eSig));
-  for (const r of B.exitRequests) {
-    const ex = M.exitRequests.find(x => x.id === r.id);
-    if (ex) { seen(ex, r); continue; }
-    const nr = Object.assign(clone(r), { memberId: mMap.get(r.memberId) || r.memberId });
-    if (!mIdsHas(M, nr.memberId)) continue;
-    if (eSigs.has(eSig(nr))) { st.duplicates++; continue; }
-    M.exitRequests.push(nr); eSigs.add(eSig(nr)); st.exits++;
-  }
-  const dSig = d => JSON.stringify([d.periodId, d.date, (d.winners || []).map(w => w.id)]);
-  const dSigs = new Set(M.draws.map(dSig));
-  for (const d of B.draws) {
-    const ex = M.draws.find(x => x.id === d.id);
-    if (ex) { seen(ex, d); continue; }
-    const nd = clone(d);
-    nd.periodId = pMap.get(nd.periodId) || nd.periodId;
-    nd.winners = (nd.winners || []).map(w => Object.assign({}, w, { id: mMap.get(w.id) || w.id, loanId: lMap.get(w.loanId) || w.loanId }));
-    nd.cancelledLoanIds = (nd.cancelledLoanIds || []).map(id => lMap.get(id) || id);
-    if (dSigs.has(dSig(nd))) { st.duplicates++; continue; }
-    M.draws.push(nd); dSigs.add(dSig(nd)); st.draws++;
-  }
-  M.draws.sort((a, b) => (b.ts || 0) - (a.ts || 0));
-  const total = st.sponsor + st.members + st.groups + st.periods + st.loans + st.transactions + st.exits + st.draws;
-  return { merged: M, stats: st, total, pristine };
-}
-function mIdsHas(M, id){ return M.members.some(m => m.id === id); }
-function validateMergedState(M){
-  const mem = new Set(M.members.map(m => m.id)), loans = new Set(M.loans.map(l => l.id)), per = new Set(M.loanPeriods.map(p => p.id));
-  if (mem.size !== M.members.length) return 'شناسه اعضا تکراری شد';
-  if (loans.size !== M.loans.length) return 'شناسه وام‌ها تکراری شد';
-  if (new Set(M.transactions.map(t => t.id)).size !== M.transactions.length) return 'شناسه تراکنش‌ها تکراری شد';
-  if (new Set(M.members.map(m => String(m.accountNumber))).size !== M.members.length) return 'شماره حساب اعضا تکراری شد';
-  if (M.transactions.some(t => !mem.has(t.memberId) || (t.loanId && !loans.has(t.loanId)))) return 'ارجاع تراکنش نامعتبر است';
-  if (M.loans.some(l => !mem.has(l.memberId) || (l.periodId && !per.has(l.periodId)))) return 'ارجاع وام نامعتبر است';
-  if (M.exitRequests.some(r => !mem.has(r.memberId))) return 'ارجاع درخواست خروج نامعتبر است';
-  if ((M.sponsorPeriods || []).some(q => (q.applicants || []).some(a => !mem.has(a.memberId)))) return 'ارجاع وام حامی نامعتبر است';
-  if ((M.multiplierLocks || []).some(k => !loans.has(k.loanId) || !mem.has(k.memberId))) return 'ارجاع قفل همیاری نامعتبر است';
-  return '';
-}
-function askRestoreMode(plan){
-  return new Promise(resolve => {
-    const st = plan.stats;
-    const parts = [];
-    if (st.members) parts.push(`${fmt(st.members)} عضو`);
-    if (st.transactions) parts.push(`${fmt(st.transactions)} تراکنش`);
-    if (st.loans) parts.push(`${fmt(st.loans)} وام`);
-    if (st.periods) parts.push(`${fmt(st.periods)} دوره`);
-    if (st.groups) parts.push(`${fmt(st.groups)} گروه`);
-    if (st.exits) parts.push(`${fmt(st.exits)} درخواست خروج`);
-    if (st.draws) parts.push(`${fmt(st.draws)} قرعه‌کشی`);
-    if (st.sponsor) parts.push(`${fmt(st.sponsor)} دوره وام حامی`);
-    const mergeInfo = plan.total ? `${parts.join('، ')} جدید به داده‌ی فعلی اضافه می‌شود.` : 'همه‌ی اطلاعات فایل از قبل در صندوق موجود است و چیزی اضافه نمی‌شود.';
-    const extra = [st.duplicates ? `${fmt(st.duplicates)} مورد تکراری نادیده گرفته می‌شود` : '', st.conflicts ? `${fmt(st.conflicts)} مورد با اطلاعات متفاوت، به‌همان‌صورت فعلی می‌ماند` : '', st.renumbered ? `${fmt(st.renumbered)} شماره حساب تکراری با شماره‌ی جدید ثبت می‌شود` : ''].filter(Boolean).join(' • ');
-    const el = document.createElement('div');
-    el.className = 'modal-overlay app-dialog show'; el.id = 'restoreModeDialog';
-    el.innerHTML = `<div class="modal-content" role="dialog" aria-modal="true" style="max-width:460px"><div class="modal-header"><h2>روش بازیابی</h2></div><div class="modal-body"><div class="restore-opt merge"><b>ادغام <small>(بی‌خطر)</small></b><p>${esc(mergeInfo)}</p>${extra ? `<p class="restore-sub">${esc(extra)}</p>` : ''}<p class="restore-sub">هیچ داده‌ی فعلی حذف یا تغییر نمی‌کند.</p></div><div class="restore-opt replace"><b>جایگزینی</b><p>همه‌ی داده‌های فعلی با محتوای فایل عوض می‌شود. نسخه‌ی فعلی پیش از آن به‌صورت پشتیبان نگه داشته می‌شود.</p></div></div><div class="modal-footer"><button type="button" class="btn" data-m="cancel">انصراف</button><button type="button" class="btn danger" data-m="replace">جایگزینی</button><button type="button" class="btn primary" data-m="merge">ادغام</button></div></div>`;
-    document.body.appendChild(el);
-    const done = v => { document.removeEventListener('keydown', onKey, true); el.remove(); resolve(v); };
-    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); done(null); } };
-    document.addEventListener('keydown', onKey, true);
-    el.addEventListener('click', e => { if (e.target === el) done(null); const b = e.target.closest('[data-m]'); if (b) done(b.dataset.m === 'cancel' ? null : b.dataset.m); });
-    const first = el.querySelector('[data-m="merge"]'); if (first) first.focus();
-  });
-}
-async function applyMerge(plan, previous){
-  if (plan.total === 0) { toast('همه‌ی اطلاعات فایل از قبل در صندوق وجود دارد؛ چیزی اضافه نشد'); return; }
-  const err = validateMergedState(plan.merged);
-  if (err) throw new Error('ادغام انجام نشد و داده‌ها دست‌نخورده ماند: ' + err);
-  const __agMergeBefore = JSON.stringify(previous);
-  const merged = plan.merged;
-  merged.rev = Math.max(Number(previous.rev) || 0, Date.now());
-  S = merged; window.__loadFailed = false; lastWrittenJSON = null;
-  if (!(await persistEntryMutation(__agMergeBefore, true))) throw new Error('ذخیره‌سازی پس از ادغام ناموفق بود؛ وضعیت قبلی بازگردانده شد');
-  toast(`ادغام انجام شد ✓ (${fmt(plan.total)} مورد جدید اضافه شد)`); render();
-}
 /* پشتیبان‌گیری: مثل «اشتراک‌گذاری نتیجهٔ قرعه‌کشی» یک پنجره با پیش‌نمایش و دو دکمهٔ دریافت/اشتراک‌گذاری.
    فایل JSON پشتیبان برای دانلود آماده می‌شود. */
 let _bkLast = null;
@@ -9191,11 +9029,22 @@ function dchBuckets(){
   rows.forEach(r => { bal += r.inT - r.outT; r.balance = bal; });
   return rows;
 }
+/** عرض نمودار داشبورد متناسب با کارت (دسکتاپ خلوت/کشیده نمی‌شود). */
+function dchChartWidth(minW, maxW){
+  minW = minW == null ? 360 : minW;
+  maxW = maxW == null ? 900 : maxW;
+  try {
+    const host = document.querySelector('.dch-stage') || document.querySelector('#view-dash');
+    const cw = host ? host.getBoundingClientRect().width : 0;
+    if (cw > 80) return Math.max(minW, Math.min(maxW, Math.floor(cw - 24)));
+  } catch (_) {}
+  return minW;
+}
 function dchTrendPane(c, pay){
   const rows = dchBuckets(), n = rows.length;
   const chips = dchRangeSliderHTML();
   if (!rows.some(r => r.inT || r.outT || r.balance)) return chips + '<div class="empty"><p>در این بازه تراکنشی ثبت نشده است</p></div>';
-  const W = 360, H = 236, padL = 6, padR = 6, step = (W - padL - padR) / n;
+  const W = dchChartWidth(360, 900), H = 248, padL = 8, padR = 8, step = (W - padL - padR) / n;
   const sel = dashChartSel.trend == null ? n - 1 : Math.min(dashChartSel.trend, n - 1);
   const xC = i => padL + step * (i + 0.5);
   const vs = rows.map(r => r.balance); let mn = Math.min(...vs), mx = Math.max(...vs);
@@ -9322,7 +9171,7 @@ function dchSavingsPane(c){
   const rows = dchSavingsRows(), n = rows.length;
   const chips = dchRangeSliderHTML();
   if (!n || !rows.some(r => r.inT || r.outT || r.balance)) return chips + '<div class="empty"><p>در این بازه پس‌اندازی ثبت نشده است</p></div>';
-  const W = 360, H = 236, padL = 6, padR = 6, step = (W - padL - padR) / n;
+  const W = dchChartWidth(360, 900), H = 236, padL = 6, padR = 6, step = (W - padL - padR) / n;
   const sel = dashChartSel.savings == null ? n - 1 : Math.min(dashChartSel.savings, n - 1);
   const xC = i => padL + step * (i + 0.5);
   const vs = rows.map(r => r.balance); let mn = Math.min(...vs), mx = Math.max(...vs);
@@ -9659,7 +9508,7 @@ function kpiApplyRange(pts, days){
 }
 function kpiLineHTML(pts, color){
   if (!pts.length) return '<div class="empty"><p>داده‌ای برای نمایش وجود ندارد</p></div>';
-  const W = 360, H = 220, padL = 6, padR = 6, padT = 14, padB = 26, pw = W - padL - padR, ph = H - padT - padB;
+  const W = dchChartWidth(360, 900), H = 220, padL = 6, padR = 6, padT = 14, padB = 26, pw = W - padL - padR, ph = H - padT - padB;
   const t0 = pts[0].t, span = Math.max(pts[pts.length - 1].t - t0, 86400000);
   const vs = pts.map(p => p.v); let mn = Math.min(...vs), mx = Math.max(...vs);
   if (mx === mn) { mx = mn + Math.max(1, Math.abs(mn) * 0.1); }
@@ -9716,7 +9565,7 @@ function kpiDonutHTML(items, centerLabel){
   return `<div class="dash-donut"><div class="dd-svg" dir="ltr">${svg}</div><div class="dd-legend">${rows}</div></div>`;
 }
 function kpiUpDownHTML(rows, upLabel, downLabel, upColor, downColor){
-  const W = 360, H = 230, padL = 8, padR = 8, padT = 20, padB = 40, pw = W - padL - padR, ph = H - padT - padB, n = rows.length, step = pw / n, bw = Math.min(16, step * 0.62);
+  const W = dchChartWidth(360, 900), H = 230, padL = 8, padR = 8, padT = 20, padB = 40, pw = W - padL - padR, ph = H - padT - padB, n = rows.length, step = pw / n, bw = Math.min(16, step * 0.62);
   const mxU = Math.max(...rows.map(r => r.up), 0), mxD = Math.max(...rows.map(r => r.down), 0);
   if (!mxU && !mxD) return '<div class="empty"><p>در ۱۲ ماه اخیر تراکنشی نیست</p></div>';
   const nu = scNiceMax(mxU || 1), nd = mxD ? scNiceMax(mxD) : 0, s = ph / (nu + nd), zero = padT + nu * s;
