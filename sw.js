@@ -2,10 +2,18 @@
    Sandogh Service Worker — cache performance optimized (GitHub Pages)
    Goals: fast repeat visits, low main-thread work, bounded storage, offline HTML.
    Does NOT touch IndexedDB / fund data.
+
+   Versioning (independent of product release):
+   - PRODUCT_VERSION lives only in index.html ('1.0.0').
+   - This file's VERSION controls cache names only (shell/runtime/fonts).
+   - Bump VERSION here when shell assets or caching strategy change — not on
+     every product release.
+   - Activate cleanup deletes only caches whose names start with 'sandogh-' and
+     are not in KNOWN; other origins/apps are untouched.
    ============================================================================= */
 'use strict';
 
-const VERSION = 'v6';
+const VERSION = 'v1'; // SW/cache revision — independent of PRODUCT_VERSION and schema
 const SHELL = 'sandogh-shell-' + VERSION;
 const RUNTIME = 'sandogh-runtime-' + VERSION;
 const FONTS = 'sandogh-fonts-' + VERSION;
@@ -212,6 +220,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('message', (event) => {
   const data = event.data || {};
   if (data.type === 'SKIP_WAITING') self.skipWaiting();
+  /* Cache/SW revision only — not product version */
   if (data.type === 'GET_VERSION' && event.ports && event.ports[0]) {
     event.ports[0].postMessage({ version: VERSION });
   }
